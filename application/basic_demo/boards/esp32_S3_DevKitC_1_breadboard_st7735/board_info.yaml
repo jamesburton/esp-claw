@@ -1,0 +1,4 @@
+board: esp32_S3_DevKitC_1_breadboard_st7735
+chip: esp32s3
+description: "ESP32-S3-DevKitC-1 Breadboard with 1.8in 128x160 ST7735 TFT and 8x8 WS2812 matrix"
+manufacturer: "ESPRESSIF"
