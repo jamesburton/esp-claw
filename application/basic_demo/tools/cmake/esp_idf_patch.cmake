@@ -8,8 +8,10 @@ endif()
 find_program(GIT_EXECUTABLE git REQUIRED)
 
 if(EXISTS "${BASIC_DEMO_ESP_IDF_PATCH}")
+    # --ignore-whitespace tolerates CRLF line endings in the patch file (Windows clones
+    # without an explicit *.patch eol=lf gitattribute pick up CRLF and break git apply).
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} apply --reverse --check "${BASIC_DEMO_ESP_IDF_PATCH}"
+        COMMAND ${GIT_EXECUTABLE} apply --reverse --check --ignore-whitespace "${BASIC_DEMO_ESP_IDF_PATCH}"
         WORKING_DIRECTORY "$ENV{IDF_PATH}"
         RESULT_VARIABLE BASIC_DEMO_PATCH_ALREADY_APPLIED
         OUTPUT_QUIET
@@ -20,7 +22,7 @@ if(EXISTS "${BASIC_DEMO_ESP_IDF_PATCH}")
         message(STATUS "${BASIC_DEMO_PROJECT_LOG_PREFIX} ESP-IDF patch already applied: ${BASIC_DEMO_ESP_IDF_PATCH}")
     else()
         execute_process(
-            COMMAND ${GIT_EXECUTABLE} apply "${BASIC_DEMO_ESP_IDF_PATCH}"
+            COMMAND ${GIT_EXECUTABLE} apply --ignore-whitespace "${BASIC_DEMO_ESP_IDF_PATCH}"
             WORKING_DIRECTORY "$ENV{IDF_PATH}"
             RESULT_VARIABLE BASIC_DEMO_PATCH_APPLY_RESULT
             OUTPUT_VARIABLE BASIC_DEMO_PATCH_APPLY_STDOUT
