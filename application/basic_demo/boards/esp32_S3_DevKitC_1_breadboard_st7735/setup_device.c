@@ -18,7 +18,17 @@
 #include "esp_board_manager_includes.h"
 #include "gen_board_device_custom.h"
 #include "uac_codec.h"
-#include "esp_lcd_st7735.h"
+/* This panel (NOMEN_TEC V2.0, labeled ST7735, 1.8in 128x160) refused to wake
+ * with three different community drivers: waveshare/esp_lcd_st7735,
+ * teriyakigod/esp_lcd_st7735, and IDF core's ST7789. All three sent inits
+ * cleanly over SPI but never lit a pixel. Solution: keep ST7789 as the panel
+ * implementation (works correctly for draw_bitmap/mirror/swap_xy/set_gap) but
+ * override its init() with an Adafruit-derived ST7735R "green tab" sequence
+ * that this module actually accepts. See st7735_panel_init() below. */
+#include "esp_lcd_panel_st7789.h"
+#include "esp_lcd_panel_interface.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_io.h"
 
 
 static const char *TAG = "setup_device";
@@ -570,16 +580,75 @@ static int audio_adc_deinit(void *device_handle)
 
 CUSTOM_DEVICE_IMPLEMENT(audio_adc, audio_adc_init, audio_adc_deinit);
 
+/* === Inline ST7735R "green tab" panel init for NOMEN_TEC V2.0 === */
+
+/* Saved at panel construction so the overridden init() can issue raw commands
+ * via the panel IO without re-deriving it from the panel base struct. */
+static esp_lcd_panel_io_handle_t g_st7735_panel_io = NULL;
+
+/* MADCTL written here is informational -- the IDF ST7789 framework rewrites
+ * MADCTL afterwards based on YAML mirror_x/mirror_y/swap_xy. The init still
+ * needs to set it once so power-up state is sane before the framework calls
+ * mirror()/swap_xy(). */
+static esp_err_t st7735_panel_init(esp_lcd_panel_t *panel)
+{
+    (void)panel;
+    esp_lcd_panel_io_handle_t io = g_st7735_panel_io;
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x01, NULL, 0), TAG, "SWRESET");
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x11, NULL, 0), TAG, "SLPOUT");
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    /* Frame rate ctrl (normal / idle / partial modes). */
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xB1, (uint8_t[]){0x01, 0x2C, 0x2D}, 3), TAG, "FRMCTR1");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xB2, (uint8_t[]){0x01, 0x2C, 0x2D}, 3), TAG, "FRMCTR2");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xB3, (uint8_t[]){0x01, 0x2C, 0x2D, 0x01, 0x2C, 0x2D}, 6), TAG, "FRMCTR3");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xB4, (uint8_t[]){0x07}, 1), TAG, "INVCTR");
+
+    /* Power control. */
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC0, (uint8_t[]){0xA2, 0x02, 0x84}, 3), TAG, "PWCTR1");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC1, (uint8_t[]){0xC5}, 1), TAG, "PWCTR2");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC2, (uint8_t[]){0x0A, 0x00}, 2), TAG, "PWCTR3");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC3, (uint8_t[]){0x8A, 0x2A}, 2), TAG, "PWCTR4");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC4, (uint8_t[]){0x8A, 0xEE}, 2), TAG, "PWCTR5");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xC5, (uint8_t[]){0x0E}, 1), TAG, "VMCTR1");
+
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x20, NULL, 0), TAG, "INVOFF");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x36, (uint8_t[]){0xC8}, 1), TAG, "MADCTL");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x3A, (uint8_t[]){0x05}, 1), TAG, "COLMOD 16-bit");
+
+    /* Gamma curves. */
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xE0, (uint8_t[]){
+        0x02, 0x1c, 0x07, 0x12, 0x37, 0x32, 0x29, 0x2d,
+        0x29, 0x25, 0x2B, 0x39, 0x00, 0x01, 0x03, 0x10
+    }, 16), TAG, "GMCTRP1");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xE1, (uint8_t[]){
+        0x03, 0x1d, 0x07, 0x06, 0x2E, 0x2C, 0x29, 0x2D,
+        0x2E, 0x2E, 0x37, 0x3F, 0x00, 0x00, 0x02, 0x10
+    }, 16), TAG, "GMCTRN1");
+
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x13, NULL, 0), TAG, "NORON");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x29, NULL, 0), TAG, "DISPON");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    return ESP_OK;
+}
+
 esp_err_t lcd_panel_factory_entry_t(esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *panel_dev_config, esp_lcd_panel_handle_t *ret_panel)
 {
     esp_lcd_panel_dev_config_t panel_dev_cfg = {0};
     memcpy(&panel_dev_cfg, panel_dev_config, sizeof(esp_lcd_panel_dev_config_t));
-    /* 1.8" 128x160 ST7735 panel via waveshare/esp_lcd_st7735 component.
-     * Some clone modules need a panel offset (esp_lcd_panel_set_gap) -- see research notes. */
-    int ret = esp_lcd_new_panel_st7735(io, &panel_dev_cfg, ret_panel);
+    /* Construct an ST7789 panel for its draw_bitmap/mirror/swap_xy/set_gap ops, then
+     * swap in the ST7735R init above. The (2, 1) panel offset is the green-tab
+     * column/row gap that the NOMEN_TEC module needs for writes to land in the
+     * visible window. */
+    esp_err_t ret = esp_lcd_new_panel_st7789(io, &panel_dev_cfg, ret_panel);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "New st7735 panel failed");
+        ESP_LOGE(TAG, "esp_lcd_new_panel_st7789 failed: %s", esp_err_to_name(ret));
         return ret;
     }
+    g_st7735_panel_io = io;
+    (*ret_panel)->init = st7735_panel_init;
+    esp_lcd_panel_set_gap(*ret_panel, 2, 1);
     return ESP_OK;
 }

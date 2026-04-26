@@ -56,28 +56,35 @@ devices:
 
 
   - name: display_lcd
-    chip: st7735                   # Label only -- the actual driver is selected in setup_device.c via lcd_panel_factory_entry_t.
+    # `chip:` is informational; the panel constructor lives in setup_device.c
+    # (`lcd_panel_factory_entry_t`). The factory uses IDF core's ST7789 panel for
+    # its draw_bitmap/mirror/etc. ops, but overrides init() with an inline
+    # ST7735R "green tab" sequence that this NOMEN_TEC V2.0 module needs.
+    # Bring-up history and the full lessons-learned list are in the parent repo's
+    # docs/st7735-128x160-research.md.
+    chip: st7735
     type: display_lcd
     sub_type: spi
     version: default
-    dependencies:
-      waveshare/esp_lcd_st7735:
-        version: "^1.0"
-        public: true
     config:
-      # Portrait orientation: 128 wide, 160 tall (matches branch name display_1-8_128x160).
-      mirror_x: false
+      # Landscape orientation, 160 wide x 128 tall (panel mounted rotated 90deg
+      # from native portrait). Green-tab ST7735R needs an x=2, y=1 panel offset;
+      # setup_device.c calls esp_lcd_panel_set_gap(2, 1) after construction.
+      mirror_x: true
       mirror_y: false
-      swap_xy: false
-      invert_color: false          # ST7735 default is non-inverted (ST7789 needed it inverted).
-      x_max: 128
-      y_max: 160
+      swap_xy: true
+      invert_color: false
+      x_max: 160
+      y_max: 128
       # esp_lcd_panel_io_spi_config_t fields
       io_spi_config:
         cs_gpio_num: 15
         dc_gpio_num: 7
         spi_mode: 0
-        pclk_hz: 20000000          # ST7735 datasheet max ~15-26 MHz; 20 MHz gives safe headroom (upstream uses 40 MHz for ST7789).
+        # 4 MHz keeps SPI signals clean over breadboard dupont wiring. 20 MHz
+        # produced a pure-white screen (signal integrity), even with DC
+        # continuity verified end-to-end.
+        pclk_hz: 4000000
 
       lcd_panel_config:
         reset_gpio_num: 6
